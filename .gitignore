@@ -3,10 +3,12 @@ node_modules/
 
 # Build output
 backend/dist/
+backend/public/
 frontend/dist/
 
 # Local environment and logs
 .env
 .env.*
+.gitignore
 *.log
 .DS_Store
