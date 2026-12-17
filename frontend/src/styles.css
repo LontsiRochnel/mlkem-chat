@@ -12,7 +12,8 @@
   --teal-900: #134e4a;
   --ink: #0f2e2b;
   --ink-soft: #3d6663;
-  --muted: #6b8 --line: #d5ece8;
+  --muted: #5f8480;
+  --line: #d5ece8;
   --surface: #ffffff;
   --canvas: #f5fbfa;
   --danger: #b42318;
@@ -984,11 +985,22 @@ select {
     grid-template-columns: 1fr;
     height: auto;
   }
+  /* Liste OU discussion, avec bouton retour */
+  .chat.has-active .chat-list {
+    display: none;
+  }
+  .chat:not(.has-active) .chat-main {
+    display: none;
+  }
   .chat-list {
-    max-height: 280px;
+    min-height: calc(100vh - 190px);
   }
   .chat-main {
-    min-height: 62vh;
+    height: calc(100vh - 170px);
+    height: calc(100dvh - 170px);
+  }
+  .chat-back {
+    display: inline-flex;
   }
   .kem {
     min-width: 0;
@@ -1002,8 +1014,15 @@ select {
   .me span {
     display: none;
   }
-  .tab span {
+  .tab {
+    padding: 0.4rem 0.65rem;
+    font-size: 0.85rem;
+  }
+  .chat-tools .btn-sm span {
     display: none;
+  }
+  .chat-tools .secure-cta span {
+    display: inline;
   }
 }
 
@@ -1089,7 +1108,7 @@ select {
 /* Thème sombre limité à la zone de discussion, en mode sécurisé */
 .chat.is-secure {
   --surface: #0e1a1e;
-  --canvas: #306c7d;
+  --canvas: #0a1518;
   --ink: #effffc;
   --ink-soft: #c4dfda;
   --muted: #afd0ca;
@@ -1106,7 +1125,7 @@ select {
   color-scheme: dark;
 }
 .chat.is-secure .thread {
-  background: linear-gradient(180deg, #366e80, var(--canvas));
+  background: linear-gradient(180deg, #102328, var(--canvas));
 }
 .chat.is-secure .output {
   background: var(--teal-50);
@@ -1470,4 +1489,331 @@ select {
 .foot-lock {
   color: var(--teal-700);
   opacity: 0.85;
+}
+
+/* ==========================================================================
+   Améliorations UX : notifications, secrets masqués, dialogues, non-lus
+   ========================================================================== */
+.notice {
+  align-items: center;
+}
+.notice-text {
+  flex: 1;
+}
+.notice-action {
+  flex-shrink: 0;
+}
+.notice-close {
+  flex-shrink: 0;
+  color: inherit;
+}
+.banner {
+  margin-bottom: 1rem;
+}
+.field-hint {
+  font-size: 0.8rem;
+  color: var(--danger);
+}
+.output-label {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+.output-hint {
+  font-weight: 400;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.secret-value {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.4rem;
+  min-width: 0;
+}
+.secret-value code {
+  flex: 1;
+  min-width: 0;
+  word-break: break-all;
+  white-space: pre-wrap;
+  font-size: 0.8rem;
+}
+.secret-value code.is-masked {
+  letter-spacing: 0.08em;
+  color: var(--muted);
+  user-select: none;
+}
+
+/* Formulaire de connexion */
+.segmented-block {
+  display: flex;
+  width: 100%;
+}
+.segmented-block button {
+  flex: 1;
+}
+
+/* Dialogue de confirmation */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(8, 20, 24, 0.5);
+  animation: fade-in 0.15s ease-out;
+}
+.modal {
+  width: min(420px, 100%);
+  padding: 1.3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+.modal h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+.modal p {
+  margin: 0 0 0.4rem;
+}
+.btn-solid-danger,
+.btn-solid-danger:hover:not(:disabled) {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: #fff;
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* Liste des discussions : recherche et non-lus */
+.chat-search {
+  margin: 0.25rem 1rem 0.4rem;
+}
+.chat-list > .notice {
+  margin: 0 1rem 0.6rem;
+}
+.contact-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.3rem;
+  align-self: flex-start;
+}
+.unread-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--teal-500);
+}
+.contact.is-unread strong {
+  color: var(--ink);
+  font-weight: 800;
+}
+.contact.is-unread small {
+  color: var(--ink-soft);
+  font-weight: 600;
+}
+
+/* En-tête de discussion */
+.chat-back {
+  display: none;
+}
+.mode-switch button.is-pending {
+  color: var(--teal-700);
+  outline: 1px dashed var(--teal-500);
+  outline-offset: -1px;
+}
+.key-panel-or {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+
+/* Secret ML-KEM dans le fil */
+.kem-details summary {
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: var(--muted);
+  margin-bottom: 0.35rem;
+}
+.kem-k {
+  flex-direction: column;
+  align-items: stretch;
+}
+.kem-inuse {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--teal-700);
+}
+
+/* Avertissement sous la zone de saisie */
+.composer-hint {
+  margin: -0.5rem 1.2rem 0.6rem;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+.field-help {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+/* ---------- Bulles compactes : heure en ligne avec le texte ---------- */
+.thread {
+  gap: 0.25rem;
+  padding: 0.8rem 1rem;
+}
+.bubble {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  column-gap: 0.5rem;
+  padding: 0.3rem 0.6rem;
+  border-radius: 12px;
+  font-size: 0.92rem;
+  line-height: 1.35;
+  box-shadow: none;
+}
+.bubble-mine {
+  border-bottom-right-radius: 4px;
+}
+.bubble-other {
+  border-bottom-left-radius: 4px;
+}
+.bubble-text {
+  margin: 0;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.bubble-foot {
+  margin: 0 0 -0.05rem auto;
+  gap: 0.2rem;
+  line-height: 1;
+}
+.bubble time,
+.bubble-foot time {
+  margin: 0;
+  font-size: 0.64rem;
+  white-space: nowrap;
+}
+/* Contenus riches : pleine largeur, l'heure passe dessous */
+.bubble .kem,
+.bubble .locked,
+.bubble .pending-state {
+  flex-basis: 100%;
+}
+.bubble .kem {
+  gap: 0.35rem;
+  padding: 0.2rem 0;
+}
+.bubble .locked {
+  min-width: 0;
+  font-size: 0.82rem;
+}
+.locked-icon {
+  width: 20px;
+  height: 20px;
+}
+/* Messages consécutifs d'un même côté plus rapprochés, séparation entre interlocuteurs */
+.bubble-row.is-mine + .bubble-row:not(.is-mine),
+.bubble-row:not(.is-mine) + .bubble-row.is-mine {
+  margin-top: 0.35rem;
+}
+
+/* ---------- Point de nouveaux messages sur l'onglet Discussions ---------- */
+.tab {
+  position: relative;
+}
+.tab-dot {
+  position: absolute;
+  top: 0.3rem;
+  right: 0.35rem;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #ef4444;
+  box-shadow: 0 0 0 2px var(--surface);
+  animation: dot-pop 0.25s ease-out;
+}
+@keyframes dot-pop {
+  from {
+    transform: scale(0);
+  }
+}
+
+/* ---------- Petits écrans : le contenu occupe toute la page ---------- */
+@media (max-width: 640px) {
+  .app {
+    height: 100vh;
+    height: 100dvh;
+    min-height: 0;
+  }
+  .topbar {
+    padding: 0.5rem 0.75rem;
+    gap: 0.5rem;
+  }
+  .content {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    max-width: none;
+    padding: 0;
+    overflow-y: auto;
+  }
+  .content > .banner {
+    margin: 0;
+  }
+  .content > .banner .notice {
+    border-radius: 0;
+    border-left: none;
+    border-right: none;
+  }
+  /* Page ML-KEM : marges réduites, défilement interne */
+  .page {
+    padding: 1rem 0.75rem 1.5rem;
+    gap: 1rem;
+  }
+  .panel {
+    padding: 1rem;
+  }
+  /* Discussions : bord à bord, hauteur de l'écran */
+  .chat {
+    flex: 1;
+    min-height: 0;
+    height: auto;
+    gap: 0;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .chat .card {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  .chat-list,
+  .chat-main {
+    min-height: 0;
+    height: auto;
+  }
+  .chat-head {
+    padding: 0.5rem 0.6rem;
+  }
+  .composer {
+    padding: 0.5rem 0.6rem calc(0.5rem + env(safe-area-inset-bottom));
+  }
 }

@@ -65,6 +65,9 @@ export class AuthService {
     const valid = await verifyPassword(rawPassword, existing.passwordHash);
     if (!valid) {
       this.recordFailure(username);
+      if (createIfMissing) {
+        throw new ConflictException({ code: 'USERNAME_TAKEN', message: `Le nom « ${username} » est déjà pris. Choisissez-en un autre.` });
+      }
       throw new UnauthorizedException('Identifiants incorrects');
     }
     this.store.failedLogins.delete(username);

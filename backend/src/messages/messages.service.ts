@@ -24,6 +24,7 @@ export interface ConversationSummary {
   username: string;
   lastMessageAt: string;
   lastMessageKind: MessageRecord["kind"];
+  lastMessageFrom: string;
 }
 
 type NewRecord = Omit<MessageRecord, "id" | "createdAt">;
@@ -43,7 +44,7 @@ export class MessagesService {
       const other = m.from === me ? m.to : m.from;
       const current = byContact.get(other);
       if (!current || current.lastMessageAt < m.createdAt) {
-        byContact.set(other, { username: other, lastMessageAt: m.createdAt, lastMessageKind: m.kind });
+        byContact.set(other, { username: other, lastMessageAt: m.createdAt, lastMessageKind: m.kind, lastMessageFrom: m.from });
       }
     }
     return [...byContact.values()].sort((a, b) => (a.lastMessageAt < b.lastMessageAt ? 1 : -1));

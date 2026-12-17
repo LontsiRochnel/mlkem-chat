@@ -26,6 +26,7 @@ export interface ConversationSummary {
   username: string;
   lastMessageAt: string;
   lastMessageKind: Message["kind"];
+  lastMessageFrom: string;
 }
 
 export interface PublicKeyInfo {

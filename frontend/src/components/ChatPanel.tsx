@@ -8,11 +8,12 @@ import { fromBase64, toBase64 } from "../lib/base64";
 import { copyLater } from "../lib/clipboard";
 import { decryptText, encryptText, secretFingerprint } from "../lib/crypto";
 import { saveClear, getClearMap, getConversation, saveConversation, emptyConversation, listPairs, type ConversationSettings } from "../lib/keystore";
-import { decaps } from "../lib/mlkem";
+import { decaps, encaps, fingerprint } from "../lib/mlkem";
 import { connectRealtime } from "../lib/socket";
-import { Avatar, CopyButton, EmptyState, errText, formatWhen, Notice, PasteField } from "./fields";
-import { IconArrowRight, IconChat, IconCheck, IconCopy, IconKey, IconLock, IconPlus, IconRefresh, IconSend, IconUnlock, IconUser, IconX } from "./Icons";
+import { Avatar, CopyButton, EmptyState, errText, formatWhen, Notice, PasteField, SecretValue, useAutoDismiss } from "./fields";
+import { IconArrowLeft, IconArrowRight, IconChat, IconSearch, IconShield, IconCheck, IconCopy, IconKey, IconLock, IconPlus, IconRefresh, IconSend, IconUnlock, IconUser, IconX } from "./Icons";
 import { displayName } from "../lib/names";
+import { isUnread, loadSeen, storeSeen } from "../lib/seen";
 
 /** Accepte une clé en base64 (44 caractères) ou en hexadécimal (64 caractères) : 32 octets dans les deux cas. */
 function parseKey(raw: string): Uint8Array {
@@ -33,6 +34,7 @@ function parseKey(raw: string): Uint8Array {
   return bytes;
 }
 
+
 export function ChatPanel({ username }: { username: string }) {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [active, setActive] = useState<string | null>(null);
@@ -48,9 +50,18 @@ export function ChatPanel({ username }: { username: string }) {
   const [newName, setNewName] = useState("");
   const [pending, setPending] = useState<{ name: string; hasKey: boolean } | null>(null);
   const [draft, setDraft] = useState("");
-  const [opened, setOpened] = useState<Record<string, string>>({});
+  const [opened, setOpened] = useState<Record<string, { k: string; fp: string }>>({});
   const [error, setError] = useState<string | null>(null);
+  const [info, setInfo] = useState<string | null>(null);
   const [pkCopied, setPkCopied] = useState(false);
+  const [securing, setSecuring] = useState(false);
+  const [search, setSearch] = useState("");
+  const [seen, setSeen] = useState<Record<string, string>>(() => loadSeen(username));
+
+  const clearError = useCallback(() => setError(null), []);
+  const clearInfo = useCallback(() => setInfo(null), []);
+  useAutoDismiss(error, clearError, 8000);
+  useAutoDismiss(info, clearInfo, 8000);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const composerRef = useRef<HTMLTextAreaElement>(null);
@@ -78,9 +89,20 @@ export function ChatPanel({ username }: { username: string }) {
       .catch(() => undefined);
   }, [username]);
 
+  /** Marque la discussion ouverte comme lue. */
+  useEffect(() => {
+    if (!active) return;
+    const conv = conversations.find((c) => c.username === active);
+    if (!conv || seen[active] === conv.lastMessageAt) return;
+    const next = { ...seen, [active]: conv.lastMessageAt };
+    setSeen(next);
+    storeSeen(username, next);
+  }, [active, conversations, seen, username]);
+
   useEffect(() => {
     setKeyPanel(null);
     setError(null);
+    setInfo(null);
     attemptedRef.current = new Set();
     if (!active) {
       setThread([]);
@@ -273,6 +295,7 @@ export function ChatPanel({ username }: { username: string }) {
       };
       await saveConversation(next);
       setSettings(next);
+      setKeyPanel(null);
       await unlockLocked(kB64);
     } catch (err) {
       setError(errText(err));
@@ -338,19 +361,55 @@ export function ChatPanel({ username }: { username: string }) {
   }
 
   /** Déchiffrement d'un KEM_CIPHERTEXT : retrouve la clé privée locale grâce à l'empreinte de ek. */
-  async function decapAuto(message: Message) {
+  async function openKem(message: Message): Promise<string | null> {
     setError(null);
     try {
       const pairs = await listPairs(username);
       const pair = pairs.find((p) => p.fingerprint === message.ekFingerprint);
       if (!pair || !message.variant || pair.variant !== message.variant) {
-        setError("Clé de déchiffrement absente sur cet appareil : ce message ne peut pas être ouvert ici.");
-        return;
+        setError("La clé privée correspondante n'est pas sur cet appareil : ce secret ne peut pas être ouvert ici.");
+        return null;
       }
       const K = decaps(fromBase64(pair.dk), fromBase64(message.body), pair.variant);
-      setOpened((prev) => ({ ...prev, [message.id]: toBase64(K) }));
+      const k = toBase64(K);
+      const fp = await secretFingerprint(K);
+      setOpened((prev) => ({ ...prev, [message.id]: { k, fp } }));
+      return k;
     } catch (err) {
       setError(errText(err));
+      return null;
+    }
+  }
+
+  /** Ouvre le secret reçu et l'utilise aussitôt comme clé de la discussion. */
+  async function acceptKem(message: Message) {
+    const k = await openKem(message);
+    if (!k) return;
+    await useAsKey(k);
+    setInfo("Discussion sécurisée : vos messages sont maintenant chiffrés de bout en bout.");
+  }
+
+  /**
+   * Sécurise la discussion en un clic : encapsule un secret avec la clé publique du
+   * contact, lui envoie le texte encapsulé, et garde K comme clé de la discussion.
+   */
+  async function secureChat() {
+    if (!active || !settings) return;
+    setError(null);
+    setInfo(null);
+    setSecuring(true);
+    try {
+      const pk = await api.publicKey(active);
+      const ek = fromBase64(pk.ek);
+      const { K, c } = encaps(ek, pk.variant);
+      await api.send({ to: active, kind: "KEM_CIPHERTEXT", body: toBase64(c), variant: pk.variant, ekFingerprint: fingerprint(ek) });
+      await saveKey(toBase64(K), true);
+      await refreshAfterSend(active);
+      setInfo(`Secret envoyé à ${displayName(active)}. Dès qu'il sera accepté, vos messages seront lisibles des deux côtés.`);
+    } catch (err) {
+      setError(err instanceof ApiError && err.status === 404 ? `${displayName(active)} n'a publié aucune clé publique.` : errText(err));
+    } finally {
+      setSecuring(false);
     }
   }
 
@@ -367,7 +426,7 @@ export function ChatPanel({ username }: { username: string }) {
         <span className="locked-icon">{running ? <span className="spinner" aria-label="Déchiffrement en cours" /> : <IconLock size={16} />}</span>
         <span className="locked-text">{running ? "Déchiffrement en cours…" : reason}</span>
         {canRetry && (
-          <button className="btn btn-ghost btn-icon btn-xs" title="Redéchiffrer avec la clé actuelle" onClick={() => retryOne(m)}>
+          <button className="btn btn-ghost btn-icon btn-xs" title="Redéchiffrer avec la clé actuelle" aria-label="Redéchiffrer avec la clé actuelle" onClick={() => retryOne(m)}>
             <IconRefresh size={14} />
           </button>
         )}
@@ -376,13 +435,31 @@ export function ChatPanel({ username }: { username: string }) {
   }
 
   const hasKey = !!settings?.key;
+  const query = search.trim().toLowerCase();
+  const visible = query ? conversations.filter((c) => c.username.includes(query)) : conversations;
+  const pendingSecure = keyPanel === "new" && !isSecure;
+
+  function preview(c: ConversationSummary): string {
+    const prefix = c.lastMessageFrom === username ? "Vous : " : "";
+    const what = c.lastMessageKind === "KEM_CIPHERTEXT" ? "Secret ML-KEM" : c.lastMessageKind === "SECURE_TEXT" ? "Message chiffré" : "Message";
+    return prefix + what;
+  }
+
+  const secureOffer = contactKey ? (
+    <button className="btn btn-solid btn-sm" onClick={secureChat} disabled={securing}>
+      {securing ? <span className="spinner" /> : <IconShield size={15} />}
+      <span>{securing ? "Envoi du secret…" : hasKey ? "Envoyer un nouveau secret ML-KEM" : "Envoyer un secret ML-KEM (recommandé)"}</span>
+    </button>
+  ) : (
+    <p className="muted small">{active ? displayName(active) : "Ce contact"} n'a publié aucune clé publique : collez une clé convenue ensemble.</p>
+  );
 
   return (
-    <div className={`chat ${isSecure ? "is-secure" : ""}`}>
+    <div className={`chat ${isSecure ? "is-secure" : ""} ${active ? "has-active" : ""}`}>
       <aside className="card chat-list">
         <div className="chat-list-head">
           <h2>Discussions</h2>
-          <button className="btn btn-solid btn-icon" onClick={() => setShowNew((v) => !v)} aria-label="Nouvelle discussion" title="Nouvelle discussion">
+          <button className="btn btn-solid btn-icon" onClick={() => setShowNew((v) => !v)} aria-label="Nouvelle discussion" title="Nouvelle discussion" aria-expanded={showNew}>
             {showNew ? <IconX size={18} /> : <IconPlus size={18} />}
           </button>
         </div>
@@ -391,7 +468,7 @@ export function ChatPanel({ username }: { username: string }) {
           <form className="new-chat" onSubmit={openNew}>
             <div className="input-with-icon">
               <IconUser size={16} />
-              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nom du destinataire" autoFocus />
+              <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="Nom du destinataire" aria-label="Nom du destinataire" autoFocus />
             </div>
             <button className="btn btn-solid btn-icon" type="submit" aria-label="Rechercher">
               <IconArrowRight size={16} />
@@ -400,7 +477,7 @@ export function ChatPanel({ username }: { username: string }) {
         )}
 
         {showNew && pending && (
-          <button className="confirm-chat" onClick={startChat} aria-label={`Discuter avec ${pending.name}`} title={`Discuter avec ${pending.name}`}>
+          <button className="confirm-chat" onClick={startChat} aria-label={`Discuter avec ${displayName(pending.name)}`} title={`Discuter avec ${displayName(pending.name)}`}>
             <Avatar name={pending.name} size={38} />
             <span className="confirm-text">
               <strong>{displayName(pending.name)}</strong>
@@ -412,26 +489,46 @@ export function ChatPanel({ username }: { username: string }) {
           </button>
         )}
 
+        {!active && error && <Notice kind="error" text={error} onClose={clearError} />}
+
+        {conversations.length > 0 && (
+          <div className="chat-search input-with-icon">
+            <IconSearch size={15} />
+            <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Rechercher" aria-label="Rechercher une discussion" />
+          </div>
+        )}
+
         {conversations.length === 0 ? (
           <EmptyState icon={<IconChat size={24} />} title="Aucune discussion" text="Cliquez sur + pour écrire à quelqu'un." />
+        ) : visible.length === 0 ? (
+          <p className="muted small center">Aucun résultat pour « {search} ».</p>
         ) : (
           <ul className="contacts">
-            {conversations.map((c) => (
-              <li key={c.username}>
-                <button className={`contact ${c.username === active ? "is-active" : ""}`} onClick={() => setActive(c.username)}>
-                  <Avatar name={c.username} size={38} />
-                  <span className="contact-text">
-                    <strong>{displayName(c.username)}</strong>
-                    <small>
-                      {c.lastMessageKind === "KEM_CIPHERTEXT" && <IconLock size={12} />}
-                      {c.lastMessageKind === "SECURE_TEXT" && <IconLock size={12} />}
-                      {c.lastMessageKind === "KEM_CIPHERTEXT" ? "Texte encapsulé" : c.lastMessageKind === "SECURE_TEXT" ? "Message chiffré" : "Message"}
-                    </small>
-                  </span>
-                  <time>{formatWhen(c.lastMessageAt)}</time>
-                </button>
-              </li>
-            ))}
+            {visible.map((c) => {
+              const unread = c.username !== active && isUnread(c, username, seen);
+              return (
+                <li key={c.username}>
+                  <button
+                    className={`contact ${c.username === active ? "is-active" : ""} ${unread ? "is-unread" : ""}`}
+                    onClick={() => setActive(c.username)}
+                    aria-current={c.username === active ? "true" : undefined}
+                  >
+                    <Avatar name={c.username} size={38} />
+                    <span className="contact-text">
+                      <strong>{displayName(c.username)}</strong>
+                      <small>
+                        {c.lastMessageKind !== "TEXT" && <IconLock size={12} />}
+                        {preview(c)}
+                      </small>
+                    </span>
+                    <span className="contact-meta">
+                      <time>{formatWhen(c.lastMessageAt)}</time>
+                      {unread && <span className="unread-dot" aria-label="Non lu" />}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
       </aside>
@@ -443,6 +540,9 @@ export function ChatPanel({ username }: { username: string }) {
           <>
             <header className="chat-head">
               <div className="chat-identity">
+                <button className="btn btn-ghost btn-icon chat-back" onClick={() => setActive(null)} aria-label="Retour aux discussions">
+                  <IconArrowLeft size={18} />
+                </button>
                 <Avatar name={active} size={42} />
                 <div>
                   <strong>{displayName(active)}</strong>
@@ -455,42 +555,54 @@ export function ChatPanel({ username }: { username: string }) {
 
               <div className="chat-tools">
                 <div className="mode-switch" role="group" aria-label="Mode de la discussion">
-                  <button className={!isSecure ? "is-active" : ""} onClick={() => setMode("plain")}>
+                  <button
+                    className={!isSecure && !pendingSecure ? "is-active" : ""}
+                    aria-pressed={!isSecure}
+                    onClick={() => setMode("plain")}
+                    title="Messages lisibles par le serveur"
+                  >
                     <IconUnlock size={14} />
                     <span>Non sécurisé</span>
                   </button>
-                  <button className={isSecure ? "is-active" : ""} onClick={() => setMode("secure")}>
+                  <button
+                    className={isSecure ? "is-active" : pendingSecure ? "is-pending" : ""}
+                    aria-pressed={isSecure}
+                    onClick={() => setMode("secure")}
+                    title="Messages chiffrés de bout en bout"
+                  >
                     <IconLock size={14} />
-                    <span>Sécurisé</span>
+                    <span>{pendingSecure ? "Clé requise…" : "Sécurisé"}</span>
                   </button>
                 </div>
 
+                {!hasKey && contactKey && !keyPanel && (
+                  <button className="btn btn-solid btn-sm secure-cta" onClick={secureChat} disabled={securing}>
+                    {securing ? <span className="spinner" /> : <IconShield size={15} />}
+                    <span>{securing ? "Envoi…" : "Sécuriser la discussion"}</span>
+                  </button>
+                )}
+
                 {hasKey && (
-                  <button className="btn btn-ghost btn-icon" title="Changer de clé" onClick={() => setKeyPanel("edit")}>
+                  <button className="btn btn-ghost btn-icon" title="Changer de clé" aria-label="Changer de clé" onClick={() => setKeyPanel("edit")}>
                     <IconKey size={16} />
                   </button>
                 )}
                 {isSecure && hasKey && (
-                  <button className="btn btn-ghost btn-icon" title="Redéchiffrer les messages verrouillés" onClick={retryAll}>
+                  <button className="btn btn-ghost btn-icon" title="Redéchiffrer les messages verrouillés" aria-label="Redéchiffrer les messages verrouillés" onClick={retryAll}>
                     <IconRefresh size={16} />
                   </button>
                 )}
 
-                {contactKey ? (
-                  <button
-                    className={`btn btn-sm btn-solid ${pkCopied ? "is-done" : ""}`}
-                    onClick={copyPk}
-                    title="Copier la dernière clé publique de ce contact"
-                  >
-                    {pkCopied ? <IconCheck size={15} /> : <IconCopy size={15} />}
-                    <span>{pkCopied ? "Copié" : "Copier PK"}</span>
-                  </button>
-                ) : (
-                  <button className="btn btn-ghost btn-sm" disabled title="Ce contact n'a publié aucune clé">
-                    <IconCopy size={15} />
-                    <span>Copier PK</span>
-                  </button>
-                )}
+                <button
+                  className={`btn btn-sm btn-ghost ${pkCopied ? "is-done" : ""}`}
+                  onClick={copyPk}
+                  disabled={!contactKey}
+                  title={contactKey ? `Copier la clé publique de ${displayName(active)}` : "Ce contact n'a publié aucune clé"}
+                  aria-label={`Copier la clé publique de ${displayName(active)}`}
+                >
+                  {pkCopied ? <IconCheck size={15} /> : <IconCopy size={15} />}
+                  <span>{pkCopied ? "Copié" : "Clé publique"}</span>
+                </button>
               </div>
             </header>
 
@@ -498,8 +610,10 @@ export function ChatPanel({ username }: { username: string }) {
               <div className="key-panel">
                 <div className="key-panel-head">
                   <IconKey size={16} />
-                  <strong>{keyPanel === "new" ? "Clé secrète de la discussion" : "Changer de clé"}</strong>
+                  <strong>{keyPanel === "new" ? "Choisir la clé secrète de la discussion" : "Changer de clé"}</strong>
                 </div>
+                {secureOffer}
+                <span className="key-panel-or">ou collez une clé déjà partagée (par exemple un K obtenu dans l'onglet ML-KEM) :</span>
                 <PasteField value={keyDraft} onChange={setKeyDraft} placeholder="Clé en base64 (44 caractères) ou hexadécimal (64 caractères)" rows={2} />
                 <div className="row-end">
                   <button
@@ -518,13 +632,20 @@ export function ChatPanel({ username }: { username: string }) {
               </div>
             )}
 
-            {error && <Notice kind="error" text={error} />}
+            {error && <Notice kind="error" text={error} onClose={clearError} />}
+            {info && <Notice kind="ok" text={info} onClose={clearInfo} />}
 
             <div className="thread">
-              {thread.length === 0 && sendingText === null && <p className="muted center small">Aucun message. Dites bonjour.</p>}
+              {thread.length === 0 && sendingText === null && (
+                <p className="muted center small">
+                  {!hasKey && contactKey ? "Aucun message. Sécurisez la discussion avant d'écrire, ou dites simplement bonjour." : "Aucun message. Dites bonjour."}
+                </p>
+              )}
 
               {thread.map((m) => {
                 const mine = m.from === username;
+                const o = opened[m.id];
+                const inUse = !!o && o.fp === settings?.keyFingerprint;
                 return (
                   <div key={m.id} className={`bubble-row ${mine ? "is-mine" : ""}`}>
                     <div className={`bubble ${mine ? "bubble-mine" : "bubble-other"}`}>
@@ -533,28 +654,45 @@ export function ChatPanel({ username }: { username: string }) {
                       {m.kind === "KEM_CIPHERTEXT" && (
                         <div className="kem">
                           <div className="kem-title">
-                            <IconLock size={15} />
-                            <span>Voici mon texte encapsulé :</span>
+                            <IconShield size={15} />
+                            <span>{mine ? "Secret ML-KEM envoyé" : `${displayName(m.from)} vous envoie un secret ML-KEM`}</span>
                           </div>
-                          <code className="kem-ct">{m.body}</code>
+                          <details className="kem-details">
+                            <summary>Texte encapsulé (c){m.variant ? ` · ${m.variant}` : ""}</summary>
+                            <code className="kem-ct">{m.body}</code>
+                          </details>
                           <div className="kem-actions">
-                            <CopyButton text={m.body} />
-                            {!mine && (
-                              <button className="btn btn-solid btn-sm" onClick={() => decapAuto(m)}>
-                                <IconUnlock size={15} />
-                                <span>Décap auto</span>
-                              </button>
+                            <CopyButton text={m.body} label="Copier c" />
+                            {!mine && !inUse && (
+                              <>
+                                <button className="btn btn-ghost btn-sm" onClick={() => void openKem(m)} title="Décapsuler avec votre clé privée locale et afficher K">
+                                  <IconUnlock size={15} />
+                                  <span>Décapsuler</span>
+                                </button>
+                                <button className="btn btn-solid btn-sm" onClick={() => void acceptKem(m)}>
+                                  <IconShield size={15} />
+                                  <span>Accepter et sécuriser</span>
+                                </button>
+                              </>
                             )}
                           </div>
-                          {opened[m.id] && (
+                          {o && (
                             <div className="kem-k">
-                              <span className="kem-k-label">Secret K</span>
-                              <code>{opened[m.id]}</code>
-                              <CopyButton text={opened[m.id]} />
-                              <button className="btn btn-solid btn-sm" onClick={() => useAsKey(opened[m.id])}>
-                                <IconKey size={15} />
-                                <span>Utiliser cette clé</span>
-                              </button>
+                              <span className="kem-k-label">Secret K · empreinte {o.fp.slice(0, 8)}</span>
+                              <SecretValue value={o.k} />
+                              <div className="kem-actions">
+                                <CopyButton text={o.k} label="Copier K" />
+                                {inUse ? (
+                                  <span className="kem-inuse">
+                                    <IconCheck size={14} /> Clé de la discussion
+                                  </span>
+                                ) : (
+                                  <button className="btn btn-solid btn-sm" onClick={() => useAsKey(o.k)}>
+                                    <IconKey size={15} />
+                                    <span>Utiliser cette clé</span>
+                                  </button>
+                                )}
+                              </div>
                             </div>
                           )}
                         </div>
@@ -592,7 +730,8 @@ export function ChatPanel({ username }: { username: string }) {
                 className="composer-input"
                 rows={1}
                 value={draft}
-                placeholder={isSecure ? "Message chiffré" : "Écrire un message"}
+                aria-label="Message"
+                placeholder={isSecure ? "Message chiffré de bout en bout" : "Message non chiffré"}
                 maxLength={2000}
                 onChange={(e) => {
                   setDraft(e.target.value);
@@ -610,6 +749,7 @@ export function ChatPanel({ username }: { username: string }) {
                 {sendingText !== null ? <span className="spinner" /> : <IconSend size={18} />}
               </button>
             </form>
+            {!isSecure && <p className="composer-hint">Mode non sécurisé : le serveur peut lire ces messages.</p>}
           </>
         )}
       </section>

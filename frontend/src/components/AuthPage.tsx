@@ -3,36 +3,64 @@ import { api, ApiError, setSession } from "../lib/api";
 import { errText, Notice } from "./fields";
 import { IconEye, IconEyeOff, IconLock, IconShield, IconUser, Logo } from "./Icons";
 
+type Mode = "login" | "signup";
+
+const USERNAME_RE = /^[a-z0-9_.-]{3,32}$/;
+
+/** Vérifie le formulaire d'inscription avant l'envoi, avec un message précis. */
+function signupProblem(name: string, password: string, confirm: string): string | null {
+  if (name.length < 3 || name.length > 32) return "Le nom doit faire entre 3 et 32 caractères.";
+  if (!USERNAME_RE.test(name)) return "Le nom ne peut contenir que des lettres sans accent, des chiffres et _ . - (pas d'espace).";
+  if (password.length < 8) return "Le mot de passe doit faire au moins 8 caractères.";
+  if (password !== confirm) return "Les deux mots de passe ne correspondent pas.";
+  return null;
+}
+
 /**
- * Connexion. Si le compte n'existe pas, une confirmation explicite est demandée
- * avant sa création.
+ * Connexion ou création de compte. Le mode est choisi explicitement : un nom mal
+ * saisi à la connexion ne crée jamais de compte par erreur.
  */
 export function AuthPage({ onAuthenticated }: { onAuthenticated: (username: string) => void }) {
+  const [mode, setMode] = useState<Mode>("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [notFound, setNotFound] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const signup = mode === "signup";
+
+  function switchMode(next: Mode) {
+    setMode(next);
+    setError(null);
+    setNotFound(false);
+    setConfirm("");
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError(null);
-    setBusy(true);
+    setNotFound(false);
     const name = username.trim().toLowerCase();
+    const problem = signup ? signupProblem(name, password, confirm) : null;
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setBusy(true);
     try {
-      try {
-        const result = await api.login(name, password, false);
-        setSession(result.token, result.username);
-        onAuthenticated(result.username);
-      } catch (err) {
-        if (!(err instanceof ApiError && err.code === "USER_NOT_FOUND")) throw err;
-        if (!window.confirm(`Ce compte n'existe pas. Voulez-vous créer le compte « ${name} » ?`)) return;
-        const result = await api.login(name, password, true);
-        setSession(result.token, result.username);
-        onAuthenticated(result.username);
-      }
+      const result = await api.login(name, password, signup);
+      setSession(result.token, result.username);
+      onAuthenticated(result.username);
     } catch (err) {
-      setError(errText(err));
+      if (!signup && err instanceof ApiError && err.code === "USER_NOT_FOUND") {
+        setNotFound(true);
+        setError(`Aucun compte « ${name} ». Vérifiez l'orthographe ou créez ce compte.`);
+      } else {
+        setError(errText(err));
+      }
     } finally {
       setBusy(false);
     }
@@ -57,7 +85,7 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (username: stri
           </li>
           <li>
             <IconUser size={18} />
-            <span>Un compte créé sur confirmation explicite.</span>
+            <span>Un chat chiffré de bout en bout, sans secret côté serveur.</span>
           </li>
         </ul>
       </aside>
@@ -65,12 +93,22 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (username: stri
       <main className="auth-main">
         <form className="card auth-form" onSubmit={submit}>
           <div>
-            <h1>Connexion</h1>
-            <p className="muted">Entrez vos identifiants pour continuer.</p>
+            <h1>{signup ? "Créer un compte" : "Connexion"}</h1>
+            <p className="muted">{signup ? "Choisissez un nom d'utilisateur et un mot de passe." : "Entrez vos identifiants pour continuer."}</p>
+          </div>
+
+          <div className="segmented segmented-block" role="tablist" aria-label="Type de formulaire">
+            <button type="button" role="tab" aria-selected={!signup} className={!signup ? "is-active" : ""} onClick={() => switchMode("login")}>
+              Se connecter
+            </button>
+            <button type="button" role="tab" aria-selected={signup} className={signup ? "is-active" : ""} onClick={() => switchMode("signup")}>
+              Créer un compte
+            </button>
           </div>
 
           <label className="field">
             <span className="field-label">Nom d'utilisateur</span>
+            {signup && <span className="field-help">3 à 32 caractères : lettres sans accent, chiffres, _ . - (sans espace)</span>}
             <div className="input-with-icon">
               <IconUser size={16} />
               <input value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" autoFocus required />
@@ -83,9 +121,10 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (username: stri
               <IconLock size={16} />
               <input
                 type={showPassword ? "text" : "password"}
+                minLength={signup ? 8 : undefined}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                autoComplete="current-password"
+                autoComplete={signup ? "new-password" : "current-password"}
                 required
               />
               <button
@@ -99,10 +138,32 @@ export function AuthPage({ onAuthenticated }: { onAuthenticated: (username: stri
             </div>
           </label>
 
-          {error && <Notice kind="error" text={error} />}
+          {signup && (
+            <label className="field">
+              <span className="field-label">Confirmer le mot de passe</span>
+              <div className="input-with-icon">
+                <IconLock size={16} />
+                <input
+                  type={showPassword ? "text" : "password"}
+                  value={confirm}
+                  onChange={(e) => setConfirm(e.target.value)}
+                  autoComplete="new-password"
+                  required
+                />
+              </div>
+            </label>
+          )}
+
+          {error && (
+            <Notice
+              kind="error"
+              text={error}
+              action={notFound ? { label: "Créer ce compte", onClick: () => switchMode("signup") } : undefined}
+            />
+          )}
 
           <button type="submit" className="btn btn-solid btn-block" disabled={busy}>
-            {busy ? "Connexion…" : "Se connecter"}
+            {busy ? (signup ? "Création…" : "Connexion…") : signup ? "Créer le compte" : "Se connecter"}
           </button>
         </form>
       </main>

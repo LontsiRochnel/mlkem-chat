@@ -8,8 +8,9 @@ import { RecipientPicker } from "./RecipientPicker";
 import { fromBase64, toBase64 } from "../lib/base64";
 import { deletePair, listPairs, savePair, type StoredPair } from "../lib/keystore";
 import { CT_SIZES, VARIANTS, decaps, encaps, fingerprint, keygen, variantFromEkLength, type Variant } from "../lib/mlkem";
-import { CopyButton, EmptyState, errText, formatWhen, Notice, Output, PasteField, type NoticeKind } from "./fields";
-import { IconChat, IconEye, IconEyeOff, IconKey, IconLock, IconSend, IconSpark, IconTrash, IconUnlock } from "./Icons";
+import { ConfirmDialog, CopyButton, EmptyState, errText, formatWhen, Notice, Output, PasteField, type NoticeKind } from "./fields";
+import { secretFingerprint } from "../lib/crypto";
+import { IconEye, IconEyeOff, IconKey, IconLock, IconSend, IconSpark, IconTrash, IconUnlock } from "./Icons";
 
 type Action = "generate" | "encapsulate" | "decapsulate";
 type Status = { kind: NoticeKind; text: string } | null;
@@ -56,7 +57,7 @@ export function MlkemPanel({ username, onOpenChats }: { username: string; onOpen
         })}
       </div>
 
-      {status && <Notice kind={status.kind} text={status.text} />}
+      {status && <Notice kind={status.kind} text={status.text} onClose={() => setStatus(null)} />}
 
       <section className="card panel" role="tabpanel">
         {action === "generate" && <GeneratePanel username={username} onStatus={setStatus} />}
@@ -74,6 +75,7 @@ function GeneratePanel({ username, onStatus }: { username: string; onStatus: (s:
   const [pairs, setPairs] = useState<StoredPair[]>([]);
   const [revealed, setRevealed] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  const [toDelete, setToDelete] = useState<StoredPair | null>(null);
 
   const refresh = () => listPairs(username).then(setPairs);
   useEffect(() => {
@@ -106,10 +108,7 @@ function GeneratePanel({ username, onStatus }: { username: string; onStatus: (s:
   }
 
   async function remove(p: StoredPair) {
-    const ok = window.confirm(
-      `Supprimer la paire ${p.variant} (${p.fingerprint}) de ce navigateur ?\n` + "Les messages chiffrés avec cette clé ne pourront plus être ouverts ici.",
-    );
-    if (!ok) return;
+    setToDelete(null);
     await deletePair(p.id);
     setRevealed((r) => {
       const next = { ...r };
@@ -121,10 +120,27 @@ function GeneratePanel({ username, onStatus }: { username: string; onStatus: (s:
 
   return (
     <div className="stack-lg">
+      {toDelete && (
+        <ConfirmDialog
+          title="Supprimer cette paire ?"
+          text={`La paire ${toDelete.variant} (${toDelete.fingerprint}) sera effacée de ce navigateur. Les secrets reçus pour cette clé ne pourront plus être ouverts ici.`}
+          confirmLabel="Supprimer"
+          danger
+          onConfirm={() => void remove(toDelete)}
+          onCancel={() => setToDelete(null)}
+        />
+      )}
       <div className="toolbar">
-        <div className="segmented" role="radiogroup" aria-label="Variante">
+        <div className="segmented" role="radiogroup" aria-label="Niveau de sécurité ML-KEM">
           {VARIANTS.map((v) => (
-            <button key={v} role="radio" aria-checked={variant === v} className={variant === v ? "is-active" : ""} onClick={() => setVariant(v)}>
+            <button
+              key={v}
+              role="radio"
+              aria-checked={variant === v}
+              className={variant === v ? "is-active" : ""}
+              onClick={() => setVariant(v)}
+              title={v === "ML-KEM-512" ? "Niveau 1 (≈ AES-128)" : v === "ML-KEM-768" ? "Niveau 3 (≈ AES-192), recommandé" : "Niveau 5 (≈ AES-256)"}
+            >
               {v.replace("ML-KEM-", "")}
             </button>
           ))}
@@ -152,16 +168,16 @@ function GeneratePanel({ username, onStatus }: { username: string; onStatus: (s:
                   <CopyButton text={p.ek} label="Clé publique" />
                   <button className="btn btn-ghost btn-sm" onClick={() => setRevealed((r) => ({ ...r, [p.id]: !r[p.id] }))}>
                     {revealed[p.id] ? <IconEyeOff size={15} /> : <IconEye size={15} />}
-                    <span>{revealed[p.id] ? "Masquer" : "Clé privée"}</span>
+                    <span>{revealed[p.id] ? "Masquer" : "Voir la clé privée"}</span>
                   </button>
-                  <button className="btn btn-ghost btn-sm btn-danger" onClick={() => remove(p)} title="Supprimer cette paire">
+                  <button className="btn btn-ghost btn-sm btn-danger" onClick={() => setToDelete(p)} title="Supprimer cette paire">
                     <IconTrash size={15} />
                     <span>Supprimer</span>
                   </button>
                 </div>
                 {revealed[p.id] && (
                   <div className="secret-row">
-                    <Output label="Clé privée (dk), locale uniquement" value={p.dk} />
+                    <Output label="Clé privée (dk)" hint="Reste sur cet appareil. Ne la partagez jamais." value={p.dk} secret />
                   </div>
                 )}
               </li>
@@ -180,13 +196,14 @@ interface EncapResult {
   c: string;
   fingerprint: string;
   variant: Variant;
+  kFp: string;
 }
 
 function EncapsulatePanel({ onStatus, onOpenChats }: { onStatus: (s: Status) => void; onOpenChats: () => void }) {
   const [ekInput, setEkInput] = useState("");
   const [result, setResult] = useState<EncapResult | null>(null);
 
-  function encapsulate() {
+  async function encapsulate() {
     onStatus(null);
     try {
       let ek: Uint8Array;
@@ -198,7 +215,7 @@ function EncapsulatePanel({ onStatus, onOpenChats }: { onStatus: (s: Status) => 
       const variant = variantFromEkLength(ek.length);
       if (!variant) throw new Error("Taille de clé publique non reconnue.");
       const { K, c } = encaps(ek, variant);
-      setResult({ K: toBase64(K), c: toBase64(c), fingerprint: fingerprint(ek), variant });
+      setResult({ K: toBase64(K), c: toBase64(c), fingerprint: fingerprint(ek), variant, kFp: (await secretFingerprint(K)).slice(0, 8) });
       onStatus({ kind: "ok", text: "Encapsulation réussie. Transmettez le texte encapsulé au destinataire." });
     } catch (err) {
       onStatus({ kind: "error", text: errText(err) });
@@ -233,8 +250,8 @@ function EncapsulatePanel({ onStatus, onOpenChats }: { onStatus: (s: Status) => 
 
       {result && (
         <div className="stack">
-          <Output label="Secret partagé (K)" value={result.K} />
-          <Output label="Texte encapsulé (c)" value={result.c}>
+          <Output label="Secret partagé (K)" hint={`Empreinte ${result.kFp} · à garder pour vous`} value={result.K} secret />
+          <Output label="Texte encapsulé (c)" hint="Public : à envoyer au destinataire" value={result.c}>
             <RecipientPicker label="Envoyer à" loadContacts={() => api.conversations()} onPick={sendTo} onOpenChats={onOpenChats} />
           </Output>
         </div>
@@ -249,7 +266,7 @@ function DecapsulatePanel({ username, onStatus }: { username: string; onStatus: 
   const [pairs, setPairs] = useState<StoredPair[]>([]);
   const [selected, setSelected] = useState("");
   const [cInput, setCInput] = useState("");
-  const [K, setK] = useState<string | null>(null);
+  const [K, setK] = useState<{ value: string; fp: string } | null>(null);
 
   useEffect(() => {
     listPairs(username).then((list) => {
@@ -260,7 +277,7 @@ function DecapsulatePanel({ username, onStatus }: { username: string; onStatus: 
 
   const pair = pairs.find((p) => p.id === selected);
 
-  function decapsulate() {
+  async function decapsulate() {
     onStatus(null);
     setK(null);
     try {
@@ -274,7 +291,8 @@ function DecapsulatePanel({ username, onStatus }: { username: string; onStatus: 
       if (c.length !== CT_SIZES[pair.variant]) {
         throw new Error(`Le texte encapsulé doit faire ${CT_SIZES[pair.variant]} octets pour ${pair.variant}.`);
       }
-      setK(toBase64(decaps(fromBase64(pair.dk), c, pair.variant)));
+      const k = decaps(fromBase64(pair.dk), c, pair.variant);
+      setK({ value: toBase64(k), fp: (await secretFingerprint(k)).slice(0, 8) });
       onStatus({ kind: "ok", text: "Décapsulation réussie." });
     } catch (err) {
       onStatus({ kind: "error", text: errText(err) });
@@ -308,13 +326,8 @@ function DecapsulatePanel({ username, onStatus }: { username: string; onStatus: 
         </button>
       </div>
 
-      {K && <Output label="Secret partagé (K)" value={K} />}
-      {K && <Notice kind="info" text="K est le secret partagé. Comparez son empreinte avec celle de l'expéditeur pour confirmer." />}
-      {!K && pair && (
-        <p className="muted small">
-          <IconChat size={14} /> Paire active : {pair.variant}
-        </p>
-      )}
+      {K && <Output label="Secret partagé (K)" hint={`Empreinte ${K.fp}`} value={K.value} secret />}
+      {K && <Notice kind="info" text={`Si l'expéditeur voit la même empreinte (${K.fp}), vous partagez le même secret sans l'avoir jamais transmis.`} />}
     </div>
   );
 }

@@ -80,7 +80,7 @@ export function RecipientPicker({ label, loadContacts, onPick, onOpenChats }: Pr
                 </p>
               )}
 
-              {error && <p className="notice notice-error">{error}</p>}
+              {error && <p className="notice notice-error" role="alert">{error}</p>}
 
               {contacts !== null && contacts.length === 0 && !error && (
                 <EmptyState
@@ -102,7 +102,7 @@ export function RecipientPicker({ label, loadContacts, onPick, onOpenChats }: Pr
                         }}
                       >
                         <Avatar name={c.username} size={30} />
-                        <span>{c.username}</span>
+                        <span>{displayName(c.username)}</span>
                         <IconArrowRight size={16} />
                       </button>
                     </li>
